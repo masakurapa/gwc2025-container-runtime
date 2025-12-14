@@ -51,6 +51,10 @@ func main() {
 			log.Fatalln(errors.StackTraces(err))
 		}
 
+	case "init":
+		if err := initCommand(c); err != nil {
+			log.Fatalln(errors.StackTraces(err))
+		}
 	default:
 		log.Fatalf("unknown command: %s", os.Args[1])
 	}
@@ -63,16 +67,36 @@ func runCommand(c Config) error {
 		return errors.WithStack(err)
 	}
 
+	// PIDを分離してfork
+	cmd := exec.Command("/proc/self/exe", "init")
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	cmd.SysProcAttr = &unix.SysProcAttr{
+		Cloneflags: unix.CLONE_NEWPID,
+	}
+
+	if err := cmd.Run(); err != nil {
+		return errors.WithStack(err)
+	}
+
+	return nil
+}
+
+func initCommand(c Config) error {
+	// UTS namespace, Mount namespaceを分離
+	if err := unix.Unshare(unix.CLONE_NEWUTS | unix.CLONE_NEWNS); err != nil {
+		return errors.WithStack(err)
+	}
+
 	// rootfsの設定
-	_ = unix.Unshare(unix.CLONE_NEWNS) // rootfsで使うので、Namespace系の処理だが仮置き
 	if err := SetupRootfs(c.Rootfs); err != nil {
 		return errors.WithStack(err)
 	}
 
-	// 作成した簡易コンテナ内でエントリーポイントを実行
-	cmd := exec.Command(c.EntryPoint[0], c.EntryPoint[1:]...)
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	if err := cmd.Run(); err != nil {
+	path, err := exec.LookPath(c.EntryPoint[0])
+	if err != nil {
+		return errors.WithStack(err)
+	}
+	if err := unix.Exec(path, c.EntryPoint[1:], os.Environ()); err != nil {
 		return errors.WithStack(err)
 	}
 
